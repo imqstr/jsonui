@@ -109,6 +109,9 @@ int main() {
         return paths(selector.layout(view), "content").size();
     };
     CHECK(select("Closed") == 0);
+    const auto initialEvaluations = selector.evaluation_count();
+    CHECK(select("Closed") == 0);
+    CHECK(selector.evaluation_count() == initialEvaluations);
     const auto closedCount=selector.report().nodes;
     CHECK(select("Open")==1);
     CHECK(selector.report().nodes>closedCount);

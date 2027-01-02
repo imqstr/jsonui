@@ -202,7 +202,7 @@ struct Parser {
             return Fail("expected a string");
         pos++;
         const auto first = FindQuoteOrEscape(text, pos);
-        out = std::string(text.data() + pos, first - pos);
+        out.assign(text.data() + pos, first - pos);
         pos = first;
         while (pos < text.size()) {
             const char c = text[pos++];
@@ -256,8 +256,12 @@ struct Parser {
                     uint32_t low = 0;
                     if (!hex4(low))
                         return Fail("bad \\u escape");
+                    if (low < 0xDC00 || low > 0xDFFF)
+                        return Fail("invalid low surrogate");
                     cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
                 }
+                if (cp >= 0xD800 && cp <= 0xDFFF)
+                    return Fail("unpaired surrogate");
                 AppendUtf8(out, cp);
                 break;
             }
@@ -288,7 +292,8 @@ struct Parser {
     }
 
     template <class Container> static void Store(Value& out, Container& items, Spares<Container>& spares) {
-        if (items.size() == items.capacity()) {
+        // Avoid moving every member to save a single unused slot.
+        if (items.capacity() - items.size() <= items.size() / 4) {
             out.storage_ = std::move(items);
             return;
         }

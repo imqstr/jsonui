@@ -166,6 +166,38 @@ int main() {
     timetable.set_collection_rows("arrivals", {{"second", {{"#delay", value(11)}}}});
     CHECK(number(find(timetable.layout(view), "row"), "#capture") == 11);
 
+    const auto priorEvaluations = timetable.evaluation_count();
+    timetable.set_collection_rows("arrivals", {{"second", {{"#delay", value(11)}}}});
+    timetable.layout(view);
+    CHECK(timetable.evaluation_count() == priorEvaluations);
+    timetable.set_collection_rows("arrivals", {{"third", {{"#delay", value(11)}}}});
+    timetable.layout(view);
+    CHECK(timetable.evaluation_count() == priorEvaluations + 1);
+
+    value edits;
+    CHECK(value::Parse(R"({
+        "namespace":"edits",
+        "page":{"type":"screen","controls":[{"choice":{"type":"toggle","collection_name":"options",
+            "collection_index":0,"bindings":[{"binding_type":"collection","binding_collection_name":"options",
+                "binding_name":"#active","binding_name_override":"#toggle_state"}]}}]}
+    })", edits, gridError));
+    auto choices = ctx.create_document(edits, "edits.page");
+    const auto checked = [&] {
+        return find(choices.layout(view), "choice").property_bag.Find("#toggle_state")->BoolOr();
+    };
+    choices.set_collection("options", {{{"#active", value(false)}}});
+    CHECK(!checked());
+    choices.apply_input({{input_phase::activate, find(choices.layout(view), "choice").path}});
+    CHECK(checked());
+    choices.set_collection("options", {{{"#active", value(false)}}});
+    CHECK(!checked());
+
+    choices.apply_input({{input_phase::activate, find(choices.layout(view), "choice").path}});
+    CHECK(checked());
+    const auto beforeAck = choices.evaluation_count();
+    choices.set_collection("options", {{{"#active", value(true)}}});
+    CHECK(checked() && choices.evaluation_count() == beforeAck + 1);
+
     value captionDocument;
     CHECK(value::Parse(R"JSON({
         "namespace":"caption",

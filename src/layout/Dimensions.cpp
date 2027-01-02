@@ -60,18 +60,17 @@ Dim ParseDimUncached(const json::Value& v) {
                 j++;
             if (j == i)
                 break;
-            t.value = std::atof(s.substr(i, j - i).c_str());
+            // Bedrock stores the percentage as a float ratio before selecting the axis.
+            t.value = std::strtof(s.substr(i, j - i).c_str(), nullptr);
             i = j;
             if (i < s.size() && s[i] == '%') {
                 i++;
                 t.kind = Term::Pct;
                 if (s.compare(i, 2, "cm") == 0) {
                     t.kind = Term::PctChildrenMax;
-                    t.value = 100;
                     i += 2;
                 } else if (s.compare(i, 2, "sm") == 0) {
                     t.kind = Term::PctSibling;
-                    t.value = 100;
                     i += 2;
                 } else if (i < s.size() && s[i] == 'c') {
                     t.kind = Term::PctChildren;
@@ -83,6 +82,10 @@ Dim ParseDimUncached(const json::Value& v) {
                     t.kind = Term::PctY;
                     i++;
                 }
+                // A zero coefficient contributes no dependency. Keep an explicit
+                // zero so an otherwise empty expression still has a size.
+                if (t.value == 0)
+                    t.kind = Term::Px;
             } else if (s.compare(i, 2, "px") == 0) {
                 i += 2;
             }
@@ -124,32 +127,32 @@ bool EvalDim(const Dim& dim, const DimContext& c, float& out) {
         case Term::Pct:
             if (!Known(c.parent))
                 return false;
-            v = t.value / 100.0 * c.parent;
+            v = static_cast<float>(t.value) / 100.f * c.parent;
             break;
         case Term::PctChildren:
             if (!Known(c.children))
                 return false;
-            v = t.value / 100.0 * c.children;
+            v = static_cast<float>(t.value) / 100.f * c.children;
             break;
         case Term::PctChildrenMax:
             if (!Known(c.childrenMax))
                 return false;
-            v = t.value / 100.0 * c.childrenMax;
+            v = c.childrenMax;
             break;
         case Term::PctSibling:
             if (!Known(c.sibling))
                 return false;
-            v = t.value / 100.0 * c.sibling;
+            v = c.sibling;
             break;
         case Term::PctX:
             if (!Known(c.parentX))
                 return false;
-            v = t.value / 100.0 * c.parentX;
+            v = static_cast<float>(t.value) / 100.f * c.parentX;
             break;
         case Term::PctY:
             if (!Known(c.parentY))
                 return false;
-            v = t.value / 100.0 * c.parentY;
+            v = static_cast<float>(t.value) / 100.f * c.parentY;
             break;
         case Term::Fill:
             if (Known(c.fill))

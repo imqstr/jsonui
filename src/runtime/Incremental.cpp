@@ -519,6 +519,9 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
                      (&n == root.get() && memo.escape != 0 && memo.escape != NodeMemo::kEscapeRoot);
         for (auto& kid : n.kids)
             stale = (kid && kid->memo ? self(self, *kid) : true) || stale;
+        // A host acknowledgement can clear one-shot records without changing the value.
+        if (!stale && !memo.bindingRecs.empty())
+            stale = std::ranges::any_of(memo.bindingRecs, [](const auto* rec) { return rec->seen == 0; });
         if (!stale && services.anim && !services.anim->destroyed.empty())
             stale = services.anim->destroyed.contains(n.instanceKey);
         if (!stale && memo.absentState && services.controlProperties)

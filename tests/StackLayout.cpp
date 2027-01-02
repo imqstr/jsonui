@@ -1,4 +1,5 @@
 #include <jsonui/jsonui.hpp>
+#include <jsonui/detail/layout/Dimensions.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,18 @@ bool near(float a, float b) {
 }
 
 int main() {
+    using namespace jsonui::engine::layout;
+    float extentValue = 0;
+    DimContext inputs;
+    inputs.childrenMax = 120;
+    inputs.sibling = 80;
+    CHECK(EvalDim(ParseDim(value("50%cm - 3px")), inputs, extentValue) && near(extentValue, 117));
+    CHECK(EvalDim(ParseDim(value("25%sm + 1px")), inputs, extentValue) && near(extentValue, 81));
+    const auto zero = ParseDim(value("0% + 0%cm + 0%sm + 0%x + 0%y + 0%c + 7px"));
+    CHECK(!UsesParent(zero) && !UsesKind(zero, Term::PctChildrenMax));
+    CHECK(EvalDim(zero, DimContext{}, extentValue) && near(extentValue, 7));
+    inputs.children = 120;
+    CHECK(EvalDim(ParseDim(value("25%c + 2px")), inputs, extentValue) && near(extentValue, 32));
     context ctx;
     value document;
     std::string error;

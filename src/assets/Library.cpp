@@ -888,7 +888,9 @@ void UiLibrary::RegisterPackDefinitions() {
         root.processed = true;
         const std::size_t traversal = index + 1;
         visited[index] = traversal;
-        json::Value assembled = *root.properties;
+        // Many derived definitions override every field. Borrow their source until
+        // inheritance actually contributes a property (which can be a large control tree).
+        json::Value assembled;
         while (current && !current->parent.second.empty()) {
             const auto group = candidates.find(current->parent);
             if (group == candidates.end())
@@ -901,8 +903,13 @@ void UiLibrary::RegisterPackDefinitions() {
                 visited[candidate] = traversal;
                 const auto& parent = inheritance[candidate];
                 for (const auto& [key, value] : parent.properties->ObjectOrEmpty()) {
-                    if (!value.IsNull() && !assembled.Find(key))
-                        assembled.Set(key, value);
+                    if (value.IsNull() || (assembled.IsNull() ? *root.properties : assembled).Find(key))
+                        continue;
+                    if (assembled.IsNull())
+                        assembled = *root.properties;
+                    if (!assembled.IsObject())
+                        assembled = json::Value::MakeObject();
+                    assembled.As<json::Value::Object>().emplace_back(key, value);
                 }
                 // A parent whose properties are already resolved allows the next homonym to fill gaps.
                 // Otherwise the loader follows its own parent chain.
@@ -913,7 +920,7 @@ void UiLibrary::RegisterPackDefinitions() {
             }
         }
 
-        if (assembled.ObjectOrEmpty().size() != root.properties->ObjectOrEmpty().size()) {
+        if (!assembled.IsNull()) {
             documents.push_back(std::move(assembled));
             root.properties = &documents.back();
         }

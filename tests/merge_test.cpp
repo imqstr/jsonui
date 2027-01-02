@@ -23,6 +23,11 @@ int main() {
         CHECK(!jsonui::json::Value::Parse("{\"a\":1}{}", value, error));
         CHECK(!jsonui::json::Value::ParseFirst("{\"a\":", value, error));
 
+        CHECK(jsonui::json::Value::Parse(R"("\uD83D\uDE00")", value, error));
+        CHECK(value.StringOrEmpty() == "\xF0\x9F\x98\x80");
+        for (auto invalid : {R"("\uD83D")", R"("\uDE00")", R"("\uD83D\u0041")"})
+            CHECK(!jsonui::json::Value::Parse(invalid, value, error));
+
         const auto number = [&](const char* text) {
             return jsonui::json::Value::Parse(text, value, error) ? value.NumberOr(-1) : -1;
         };

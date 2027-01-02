@@ -237,5 +237,62 @@ int main() {
     CHECK(seek(shop.layout(view), "red"));
     shop.set("#hover_text", value(""));
     CHECK(!seek(shop.layout(view), "red"));
+    value slots;
+    CHECK(value::Parse(R"UI({
+      "namespace":"eggwars_shop",
+      "bar":{"type":"screen","controls":[
+        {"left@eggwars_shop.mini_grid_item_for_hotbar":{"grid_position":[0,0]}},
+        {"right@eggwars_shop.mini_grid_item_for_hotbar":{"grid_position":[1,0]}},
+        {"buy@eggwars_shop.eggwars_shop_buy_button_can_afford":{}}]},
+      "mini_grid_item_for_hotbar":{"type":"panel","controls":[{"icon":{"type":"image"}}]},
+      "eggwars_shop_buy_button_can_afford":{"type":"button","bindings":[
+        {"binding_name":"#hover_text"},{"binding_name":"#inventory_stack_count"},
+        {"binding_name":"#show_item"},
+        {"binding_type":"view","source_property_name":"(#inventory_stack_count = '2')",
+         "target_property_name":"#visible"}],"controls":[{"art":{"type":"label","text":"Buy"}}]}
+    })UI", slots, error));
+    auto bar = ctx.create_document(slots, "eggwars_shop.bar");
+    bar.set("#inventory_stack_count", value(""));
+    const auto& initialBar = bar.layout(view);
+    CHECK(!seek(initialBar, "art"));
+    CHECK(find(initialBar, "left").properties.Find("grid_position")->Dump() == "[0,0]");
+    CHECK(find(initialBar, "right").properties.Find("grid_position")->Dump() == "[1,0]");
+    CHECK(std::ranges::count_if(initialBar.controls, [](const control& c) {
+        return c.path.ends_with("/right/icon");
+    }) == 1);
+    bar.set("#inventory_stack_count", value("2"));
+    CHECK(seek(bar.layout(view), "art"));
+    bar.set("#inventory_stack_count", value(""));
+    CHECK(!seek(bar.layout(view), "art"));
+    // Synthetic nested slot gates. Activating the parent alone must not compile the row body.
+    value nested;
+    CHECK(value::Parse(R"UI({
+      "namespace":"winter_shop",
+      "page":{"type":"screen","controls":[{"section@winter_shop.with_featured":{
+        "collection_name":"container_items","collection_index":0,"$caption":"Available"}}]},
+      "gate":{"type":"panel","bindings":[
+        {"binding_type":"collection_details","binding_collection_name":"container_items"},
+        {"binding_type":"collection","binding_collection_name":"container_items","binding_name":"#hover_text",
+         "binding_name_override":"#rows","binding_condition":"always"},
+        {"binding_type":"view","source_property_name":"(not (#rows = 'off'))","target_property_name":"#visible"}]},
+      "with_featured@winter_shop.gate":{"controls":[{"entry@winter_shop.filled_row":{"collection_index":1}}]},
+      "filled_row@winter_shop.gate":{"controls":[{"caption":{"type":"label","text":"$caption"}}]}
+    })UI", nested, error));
+    auto slotMenu = ctx.create_document(nested, "winter_shop.page");
+    const auto show = [&](const char* page, const char* row) -> const frame& {
+        slotMenu.set_collection("container_items", {{{"#hover_text", value(page)}}, {{"#hover_text", value(row)}}});
+        return slotMenu.layout(view);
+    };
+    CHECK(!seek(show("off", "off"), "caption"));
+    const auto shell = slotMenu.report().nodes;
+    CHECK(!seek(show("on", "off"), "caption"));
+    const auto section = slotMenu.report().nodes;
+    CHECK(section > shell);
+    CHECK(find(show("on", "on"), "caption").text == "Available");
+    const auto complete = slotMenu.report().nodes;
+    CHECK(complete > section);
+    CHECK(!seek(show("off", "on"), "caption"));
+    CHECK(find(show("on", "on"), "caption").text == "Available");
+    CHECK(slotMenu.report().nodes == complete);
     std::cout << "Pack templates passed\n";
 }

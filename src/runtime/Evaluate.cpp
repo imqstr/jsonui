@@ -665,7 +665,9 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     }
     {
         auto& bag = n->bag.As<json::Value::Object>();
-        bag.reserve(bag.size() + 3);
+        // Three input flags plus the expected outputs of the binding list.
+        // Keep the estimate bounded for packs with many conditional bindings.
+        bag.reserve(bag.size() + 3 + std::min<std::size_t>(node.bindings.size(), 8));
         for (const char* state : {"#focused", "#hovered", "#pressed"})
             if (!n->bag.Find(state))
                 bag.emplace_back(state, json::Value(false));
@@ -699,6 +701,8 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         }
     }
     const Vars* vars = instanceVars ? &*instanceVars : factoryVars;
+    if (n->memo && !node.bindings.empty() && services.anim)
+        n->memo->bindingRecs.reserve(node.bindings.size());
     bool deferredView = false;
     for (const json::Value& b : node.bindings) {
         const auto* type = b.Find("binding_type");

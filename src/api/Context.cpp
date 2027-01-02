@@ -133,9 +133,9 @@ struct clip_event_state {
     }
 };
 
-void emit(frame& out, const engine::LNode& n, clip_event_state& clip_events, std::optional<rect> mask = {},
-          bool clipping = true, bool draw_subtree = true, std::size_t parent = no_control,
-          std::size_t* retained = nullptr) {
+void emit(frame& out, const engine::LNode& n, clip_event_state& clip_events, std::optional<rect> mask,
+          bool clipping, bool draw_subtree, std::size_t parent,
+          std::size_t& cursor, bool retained) {
     if (!n.visible || !n.paint)
         return;
     const rect bounds{n.ax, n.ay, n.w, n.h};
@@ -172,7 +172,7 @@ void emit(frame& out, const engine::LNode& n, clip_event_state& clip_events, std
         }
     }
     const auto clip = clipping && mask ? intersect(viewport, *mask) : viewport;
-    const auto index = retained ? (*retained)++ : out.controls.size();
+    const auto index = cursor++;
     if (retained) {
         // A single scroll-only pass preserves the preorder of every painted node.
         // Reuse owned strings, bindings, property bags and lines. Recompute clipping
@@ -182,10 +182,30 @@ void emit(frame& out, const engine::LNode& n, clip_event_state& clip_events, std
         control.clip = clip;
         control.scroll_offset = n.scrollOffset;
     } else {
-        out.controls.push_back({n.id, n.instanceKey, n.type, n.collection, n.index, n.layer, bounds, clip,
-                                n.alpha, n.enabled, n.text, n.p, n.bag, n.lines, parent, n.scrollOffset,
-                                n.scrollRange});
-        auto& control = out.controls.back();
+        // Assign into existing slots so repeated layouts retain string and JSON vector
+        // capacity. A different widget can occupy this position after a visibility change.
+        if (index == out.controls.size())
+            out.controls.emplace_back();
+        auto& control = out.controls[index];
+        control.id = n.id;
+        control.path = n.instanceKey;
+        control.type = n.type;
+        control.collection = n.collection;
+        control.index = n.index;
+        control.layer = n.layer;
+        control.bounds = bounds;
+        control.clip = clip;
+        control.alpha = n.alpha;
+        control.enabled = n.enabled;
+        control.text = n.text;
+        control.properties = n.p;
+        control.property_bag = n.bag;
+        control.lines = n.lines;
+        control.parent_index = parent;
+        control.scroll_offset = n.scrollOffset;
+        control.scroll_range = n.scrollRange;
+        control.scroll_thumb_index = no_control;
+        control.text_binding.clear();
         control.scroll_content = n.scrollContent;
         control.scroll_horizontal = n.scrollHorizontal;
         control.scroll_viewport_length = n.scrollViewportLength;
@@ -221,6 +241,8 @@ void emit(frame& out, const engine::LNode& n, clip_event_state& clip_events, std
             }
         if (n.type == "slider" || n.type == "toggle" || n.type == "edit_box" || n.type == "dropdown")
             control.binding_specs = n.src->bindings;
+        else
+            control.binding_specs.clear();
         if (n.bag.Find("#edit_display_text")) {
             const auto* source = n.src->props.Find("text");
             if (source && source->IsString() && source->StringOrEmpty().starts_with('#')) {
@@ -243,7 +265,7 @@ void emit(frame& out, const engine::LNode& n, clip_event_state& clip_events, std
         }
     }
     for (auto& kid : n.kids)
-        emit(out, *kid, clip_events, mask, clipping, draw_subtree, index, retained);
+        emit(out, *kid, clip_events, mask, clipping, draw_subtree, index, cursor, retained);
 }
 
 struct data_source final : engine::UiData {
@@ -330,6 +352,50 @@ struct screen::impl {
     frame output;
     bool dirty = true, compile_dirty = true;
     size_t evaluations = 0, compilations = 0;
+
+    void reset_bindings(std::string_view path) {
+        // Retained nodes point into this map until the next evaluation. Reset the
+        // records in place and let the normal retirement pass reclaim unused entries.
+        ++anim.bindingRecChanges;
+        for (auto& [key, record] : anim.bindingRecs) {
+            if (record.ownerSize != path.size() || !key.starts_with(path))
+                continue;
+            record = {};
+            record.ownerSize = path.size();
+        }
+    }
+
+    void clear_edits(std::string_view name, std::string_view collection = {}) {
+        // An authoritative snapshot supersedes local edits even when it echoes them.
+        for (const auto& path : widgets.external_write(name, collection)) {
+            reset_bindings(path);
+            dirty = true;
+        }
+    }
+
+    void replace_collection(const std::string& key, std::vector<bindings> rows,
+                            std::vector<std::string> identities) {
+        clear_edits({}, key);
+        auto ids = data.collectionIdentities.find(key);
+        if (identities.empty()) {
+            if (ids != data.collectionIdentities.end()) {
+                data.collectionIdentities.erase(ids);
+                dirty = true;
+            }
+        } else if (ids == data.collectionIdentities.end() || ids->second != identities) {
+            data.collectionIdentities.insert_or_assign(key, std::move(identities));
+            dirty = true;
+        }
+        auto old = data.collections.find(key);
+        if (old == data.collections.end() || old->second != rows) {
+            data.collections.insert_or_assign(key, std::move(rows));
+            dirty = true;
+        }
+    }
+
+    const bindings* globals() const {
+        return environmentOverrides.empty() ? &lib->GlobalVariables() : &compiledGlobals;
+    }
 
     value animation(std::string ref, const std::string& current_ns) {
         if (ref.starts_with('@'))
@@ -524,13 +590,7 @@ screen& screen::operator=(screen&&) noexcept = default;
 void screen::set(std::string_view name, value v) {
     if (!name.starts_with('#'))
         throw std::invalid_argument("jsonui: binding name must start with #");
-    for (const auto& path : p->widgets.external_write(name)) {
-        ++p->anim.bindingRecChanges;
-        std::erase_if(p->anim.bindingRecs, [&](const auto& item) {
-            return item.first.starts_with(path + "|binding:");
-        });
-        p->dirty = true;
-    }
+    p->clear_edits(name);
     if (assign(p->data.global, name, std::move(v))) {
         p->dirty = true;
         if (p->report.structuralBindings.contains(std::string(name)))
@@ -543,6 +603,7 @@ bool screen::unset(std::string_view name) {
         throw std::invalid_argument("jsonui: binding name must start with #");
     const bool removed = p->data.global.erase(std::string(name)) != 0;
     if (removed) {
+        p->clear_edits(name);
         p->dirty = true;
         if (p->report.structuralBindings.contains(std::string(name)))
             p->compile_dirty = true;
@@ -565,28 +626,7 @@ bool screen::unset_variable(std::string_view name) {
 }
 
 void screen::set_collection(std::string_view name, std::vector<bindings> rows) {
-    for (const auto& path : p->widgets.external_write({}, name)) {
-        ++p->anim.bindingRecChanges;
-        std::erase_if(p->anim.bindingRecs, [&](const auto& item) {
-            return item.first.starts_with(path + "|binding:");
-        });
-    }
-    const std::string key(name);
-    const bool identityChanged = p->data.collectionIdentities.erase(key) != 0;
-    auto existing = p->data.collections.find(key);
-    if (!identityChanged && existing != p->data.collections.end() && existing->second.size() == rows.size() &&
-        std::equal(existing->second.begin(), existing->second.end(), rows.begin(),
-                   [](const auto& a, const auto& b) {
-                       if (a.size() != b.size())
-                           return false;
-                       return std::ranges::all_of(a, [&](const auto& entry) {
-                           const auto found = b.find(entry.first);
-                           return found != b.end() && entry.second == found->second;
-                       });
-                   }))
-        return;
-    p->data.collections.insert_or_assign(key, std::move(rows));
-    p->dirty = true;
+    p->replace_collection(std::string(name), std::move(rows), {});
 }
 
 void screen::set_collection_rows(std::string_view name, std::vector<collection_row> rows) {
@@ -601,13 +641,20 @@ void screen::set_collection_rows(std::string_view name, std::vector<collection_r
         identities.push_back(std::move(row.identity));
         values.push_back(std::move(row.properties));
     }
-    set_collection(name, std::move(values));
-    p->data.collectionIdentities.insert_or_assign(std::string(name), std::move(identities));
-    p->dirty = true;
+    p->replace_collection(std::string(name), std::move(values), std::move(identities));
 }
 
 void screen::set_factory(std::string_view name, std::vector<factory_item> rows) {
-    p->data.factories.insert_or_assign(std::string(name), std::move(rows));
+    const std::string key(name);
+    const auto old = p->data.factories.find(key);
+    if (old != p->data.factories.end() &&
+        std::ranges::equal(old->second, rows, [](const factory_item& a, const factory_item& b) {
+            return a.id == b.id && a.collection == b.collection && a.index == b.index &&
+                   a.identity == b.identity && a.age == b.age && a.name == b.name &&
+                   a.vars == b.vars && a.properties == b.properties;
+        }))
+        return;
+    p->data.factories.insert_or_assign(key, std::move(rows));
     p->dirty = true;
 }
 
@@ -765,10 +812,7 @@ void screen::apply_input_impl(const std::vector<input_event>& events, std::vecto
                 assign(rows->second[static_cast<std::size_t>(write.row)], write.name, std::move(write.data));
             }
 
-            ++p->anim.bindingRecChanges;
-            std::erase_if(p->anim.bindingRecs, [&](const auto& item) {
-                return item.first.starts_with(write.path + "|binding:");
-            });
+            p->reset_bindings(write.path);
         }
         if ((event.phase == input_phase::activate || event.phase == input_phase::change) &&
             !event.action.empty()) {
@@ -832,11 +876,12 @@ const frame& screen::layout(extent viewport) {
     if (p->compile_dirty) {
         p->report = {};
         p->cache.Reset();
-        p->compiledGlobals = p->lib->GlobalVariables();
+        if (!p->environmentOverrides.empty())
+            p->compiledGlobals = p->lib->GlobalVariables();
         for (const auto& [name, setting] : p->environmentOverrides)
             p->compiledGlobals.insert_or_assign(name, setting);
         p->tree = engine::BuildTree(*p->lib, p->reference, p->variables, p->report, true, &p->data.global,
-                                   &p->compiledGlobals);
+                                   p->globals());
         p->compile_dirty = false;
         p->dirty = true;
         ++p->compilations;
@@ -937,7 +982,7 @@ const frame& screen::layout(extent viewport) {
     svc.factoryTemplate = [this](engine::DeferredFactory& factory) {
         if (factory.attempted)
             return factory.compiled;
-        auto node = engine::CompileFactory(*p->lib, factory, p->report, &p->compiledGlobals);
+        auto node = engine::CompileFactory(*p->lib, factory, p->report, p->globals());
         if (node && p->reference == "server_form.third_party_server_screen") {
             prepareMenuSlots(*node);
             engine::MarkHiddenBranches(*node);
@@ -948,7 +993,7 @@ const frame& screen::layout(extent viewport) {
     svc.controlDiagnostics = &specializedReport.invalidControls;
     svc.specializedFactoryTemplate = [this, &specializedReport](const engine::DeferredFactory& factory,
                                                                const engine::Vars& vars) {
-        return engine::SpecializeFactory(*p->lib, factory, vars, specializedReport, &p->compiledGlobals);
+        return engine::SpecializeFactory(*p->lib, factory, vars, specializedReport, p->globals());
     };
     auto fallback = svc.animDef;
     svc.animDef = [this, fallback](const std::string& name, const std::string& ns) {
@@ -993,14 +1038,11 @@ const frame& screen::layout(extent viewport) {
         reuseOutput = result && p->cache.keptLayout && p->stats.passes == 1;
         if (!reuseOutput) {
             p->output.draws.clear();
-            if (result && p->cache.scrollPlacementOnly && p->stats.passes == 1) {
-                std::size_t cursor = 0;
-                emit(p->output, *result, p->clipEvents, {}, true, true, no_control, &cursor);
-            } else {
-                p->output.controls.clear();
-                if (result)
-                    emit(p->output, *result, p->clipEvents);
-            }
+            std::size_t cursor = 0;
+            if (result)
+                emit(p->output, *result, p->clipEvents, {}, true, true, no_control, cursor,
+                     p->cache.scrollPlacementOnly && p->stats.passes == 1);
+            p->output.controls.resize(cursor);
         }
     } else {
         p->output.controls.clear();

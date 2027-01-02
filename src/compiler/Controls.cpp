@@ -385,7 +385,7 @@ class Builder {
     }
 
     std::unique_ptr<Node> BuildPage(const DeferredFactory& page) {
-        buildingPage = true;
+        pageDepth = page.depth;
         templateNamespace = page.page->templateNamespace;
         Scope scope(page.page->values);
         for (const auto& key : page.page->defaults)
@@ -409,6 +409,18 @@ class Builder {
              key.ends_with("@cubecraft_game_selector.join_button") ||
              key.ends_with("@cubecraft_game_selector.favourite_button")))
             return Repeat(key, overrides, ns, parentVars, parentPath, depth);
+
+        // Explicit inventory grids often repeat a complete slot with a new
+        // instance name and position. Only literal coordinates are interchangeable.
+        if (!recording && !pending && !updateTemplateNamespace && overrides.ObjectOrEmpty().size() == 1) {
+            const auto* pos = overrides.Find("grid_position");
+            const auto at = key.find('@');
+            if (pos && pos->ArrayOrEmpty().size() == 2 && pos->ArrayOrEmpty()[0].IsInteger() &&
+                pos->ArrayOrEmpty()[1].IsInteger() && at != key.npos && at > 0 &&
+                key.find_first_of("$()/#") == key.npos && key.find('@', at + 1) == key.npos &&
+                key.ends_with("@eggwars_shop.mini_grid_item_for_hotbar"))
+                return Repeat(key, overrides, ns, parentVars, parentPath, depth, at);
+        }
 
         std::string resolvedKey = key;
         // Older packs replace the scrolling panel's children directly.
@@ -620,7 +632,10 @@ class Builder {
         }
         auto node = std::make_unique<Node>();
         node->name = name;
-        node->path = parentPath.empty() ? name : parentPath + "/" + name;
+        node->path.reserve(parentPath.size() + name.size() + 1);
+        if (!parentPath.empty())
+            node->path.append(parentPath).push_back('/');
+        node->path.append(name);
         node->ns = ownNs;
         node->conditionalVariables = std::move(runtimeConditions);
         report.nodes++;
@@ -704,6 +719,19 @@ class Builder {
             node->bindingSignatures.push_back(node->bindings.back().Dump());
         }
 
+        // The two price variants occupy the same slot. Their visibility reads only
+        // the row, so keep the button live but defer its artwork until first shown.
+        if ((ref == "eggwars_shop.eggwars_shop_buy_button_can_afford" ||
+             ref == "eggwars_shop.eggwars_shop_buy_button_cannot_afford") &&
+            node->type == "button" && node->bindings.size() == 4) {
+            const auto& gate = node->bindings.back();
+            const auto* target = gate.Find("target_property_name");
+            const auto* expression = gate.Find("source_property_name");
+            node->deferHidden = target && target->StringOrEmpty() == "#visible" &&
+                                !gate.Find("source_control_name") && expression &&
+                                expression->StringOrEmpty().contains("#inventory_stack_count");
+        }
+
         if (updateTemplateNamespace)
             templateNamespace = defNs;
         std::string gridTemplateKey;
@@ -718,7 +746,7 @@ class Builder {
         // The shop tabs and selector rows contain independent controls.
         // Keep the visibility subscriptions live. Postpone row expansion
         // until the first selection or until a form supplies that row.
-        if (deferFactories && !buildingPage && !pending && childPatches.empty() &&
+        if (deferFactories && depth != pageDepth && !pending && childPatches.empty() &&
             !childList.empty() && !node->gridTemplate && !node->props.Find("factory") &&
             node->conditionalVariables.empty() && IndependentPage(ref, overrides, *node)) {
             auto page = std::make_shared<DeferredFactory>();
@@ -861,7 +889,7 @@ class Builder {
     BuildReport& report;
     const Vars& globals;
     bool deferFactories;
-    bool buildingPage = false;
+    int pageDepth = -1;
     const Vars* screenBindings;
     std::string templateNamespace;
     layout::BranchReferences branchReferences;
@@ -896,12 +924,16 @@ class Builder {
     std::unordered_map<std::string, std::vector<Prototype>> prototypes;
     bool recording = false;
 
-    static std::unique_ptr<Node> CopyPlan(const Node& from, const std::string& parent) {
+    static std::unique_ptr<Node> CopyPlan(const Node& from, const std::string& parent,
+                                          std::string_view name = {}) {
         if (from.pageBody || !from.factoryControls.empty() || from.factoryVariables)
             return {};
         auto node = std::make_unique<Node>();
-        node->name = from.name;
-        node->path = parent.empty() ? from.name : parent + "/" + from.name;
+        node->name = name.empty() ? std::string_view(from.name) : name;
+        node->path.reserve(parent.size() + node->name.size() + 1);
+        if (!parent.empty())
+            node->path.append(parent).push_back('/');
+        node->path.append(node->name);
         node->ns = from.ns;
         node->type = from.type;
         node->props = from.props;
@@ -924,14 +956,18 @@ class Builder {
 
     std::unique_ptr<Node> Repeat(const std::string& key, const json::Value& overrides,
                                  const std::string& ns, const Scope& parent, const std::string& path,
-                                 int depth) {
-        auto& bucket = prototypes[key];
+                                 int depth, size_t slot = std::string::npos) {
+        const bool grid = slot != std::string::npos;
+        auto& bucket = grid ? prototypes[key.substr(slot)] : prototypes[key];
         for (const auto& prototype : bucket) {
             if (depth != prototype.depth || ns != prototype.ns || templateNamespace != prototype.before ||
-                report.nodes + prototype.count >= 100000 || prototype.overrides != overrides ||
+                report.nodes + prototype.count >= 100000 || (!grid && prototype.overrides != overrides) ||
                 !prototype.Matches(parent))
                 continue;
-            auto result = CopyPlan(*prototype.tree, path);
+            auto result = CopyPlan(*prototype.tree, path, grid ? std::string_view(key).substr(0, slot)
+                                                                : std::string_view{});
+            if (grid)
+                result->props.Set("grid_position", *overrides.Find("grid_position"));
             branchReferences.insert_or_assign(result.get(), prototype.references);
             templateNamespace = prototype.after;
             report.nodes += prototype.count;
@@ -980,6 +1016,44 @@ class Builder {
         const auto& gate = node.bindings.back();
         if (field(gate, "binding_type") != "view" || field(gate, "target_property_name") != "#visible")
             return false;
+        // These shop layouts select independent groups of cards from one slot's text.
+        // Keep the selector live even when there are no cards. Nested rows can have
+        // their own selector, so only the page currently expanding bypasses deferral.
+        if (node.bindings.size() == 3 && !gate.Find("source_control_name")) {
+            const auto& first = node.bindings[0];
+            const auto& second = node.bindings[1];
+            const auto slotText = [&](const json::Value& binding) {
+                return field(binding, "binding_type") == "collection" &&
+                       field(binding, "binding_collection_name") == "container_items" &&
+                       field(binding, "binding_name") == "#hover_text" &&
+                       field(binding, "binding_condition") == "always";
+            };
+            if ((ref == "winter_shop.with_featured" || ref == "winter_shop.without_featured" ||
+                 ref == "winter_shop.days_wide" || ref == "winter_shop.days_beside" ||
+                 ref == "winter_shop.filled_row" || ref == "winter_shop.gift_equip_and_back" ||
+                 ref == "winter_shop.gift_back_alone") &&
+                field(first, "binding_type") == "collection_details" && slotText(second) &&
+                field(second, "binding_name_override") == "#rows" &&
+                field(gate, "source_property_name").contains("#rows"))
+                return true;
+            if ((ref == "cubecraft_shop.layout_row" || ref == "cubecraft_shop.bottom_row") &&
+                slotText(first) && field(second, "binding_type") == "view" &&
+                !second.Find("source_control_name") && field(second, "target_property_name") == "#count_letter" &&
+                field(gate, "source_property_name").contains("#count_letter"))
+                return true;
+        }
+        // The vanilla manuals and world settings have a separate navigation column.
+        // Only postpone sections whose sole subscription names their matching toggle.
+        const bool manual = (node.ns == "encyclopedia" || node.ns == "how_to_play") &&
+                            node.path.contains("/general_tips_sections/");
+        const bool world = node.ns == "world_section" && (node.path.contains("/world_sections/") ||
+                                                         node.path.contains("/packs_sections/"));
+        if ((manual || world) && node.name.ends_with("_section") && ref == node.ns + "." + node.name &&
+            node.bindings.size() == 1 && field(gate, "source_property_name") == "#toggle_state" &&
+            field(gate, "source_control_name") == node.name.substr(0, node.name.size() - 8) + "_button_toggle" &&
+            (overrides.ObjectOrEmpty().empty() ||
+             (overrides.ObjectOrEmpty().size() == 1 && overrides.Find("visible"))))
+            return true;
         // Settings pages are selected by buttons in a separate navigation
         // panel. A disabled or absent selector leaves its page unopened.
         if ((node.ns == "general_section" || node.ns == "controls_section") &&

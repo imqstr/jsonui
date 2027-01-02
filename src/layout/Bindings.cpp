@@ -690,11 +690,14 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     for (auto it = collections.rbegin(); it != collections.rend(); ++it) {
                         if (it->name != wanted)
                             continue;
-                        n.bag.Set(property("collection_name"), json::Value(it->name));
-                        n.bag.Set(property("collection_index"), json::Value(it->index));
-
-                        if (qualifier.empty())
+                        if (qualifier.empty()) {
+                            n.bag.Set("#collection_name", json::Value(it->name));
+                            n.bag.Set("#collection_index", json::Value(it->index));
                             n.bag.Set("#index", json::Value(it->index));
+                        } else {
+                            n.bag.Set(property("collection_name"), json::Value(it->name));
+                            n.bag.Set(property("collection_index"), json::Value(it->index));
+                        }
                         break;
                     }
                 }
@@ -761,18 +764,19 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
             const json::Value* nameJson = b.Find("binding_name");
             if (!nameJson || !nameJson->IsString() || nameJson->StringOrEmpty().empty())
                 continue;
-            const std::string name = nameJson->StringOrEmpty();
-            std::string target = name;
-            if (const json::Value* o = b.Find("binding_name_override"); o && o->IsString())
-                target = o->StringOrEmpty();
+            // These names belong to the immutable binding, so even a host
+            // callback that grows the property bag cannot invalidate them.
+            const auto& name = nameJson->StringOrEmpty();
+            const auto* overrideName = b.Find("binding_name_override");
+            const auto& target = overrideName && overrideName->IsString() ? overrideName->StringOrEmpty() : name;
             json::Value value;
             bool have = false;
 
             int row = -1;
-            std::string rowCollection;
+            const auto* collection = type == "collection" ? b.Find("binding_collection_name") : nullptr;
+            static const std::string empty;
+            const auto& rowCollection = collection ? collection->StringOrEmpty() : empty;
             if (type == "collection") {
-                const json::Value* c = b.Find("binding_collection_name");
-                rowCollection = c && c->IsString() ? c->StringOrEmpty() : std::string();
                 for (size_t i = collections.size(); i-- > 0;)
                     if (collections[i].name == rowCollection) {
                         row = collections[i].index;
@@ -970,6 +974,9 @@ void Evaluator::ResolveProps(LNode& n, const Vars* vars, bool dynamicOnly) {
     }
 
     for (const auto& [key, value] : n.bag.ObjectOrEmpty()) {
+        // These input flags are available to expressions but never override visual properties.
+        if (key == "#focused" || key == "#pressed" || key == "#hovered")
+            continue;
         if (key == "#offset") {
             auto offset = json::Value::MakeArray();
             for (std::size_t axis = 0; axis < 2; ++axis) {
