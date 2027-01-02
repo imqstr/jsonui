@@ -171,6 +171,8 @@ struct Node {
     bool deferDisabledPanel = false;
     // Set by MarkHiddenBranches: nothing outside the branch notices that it is missing.
     bool deferHidden = false;
+    // Set by MarkHiddenParts: also left out when it hides again, since it comes back the same.
+    bool deferWhileHidden = false;
     std::vector<std::size_t> childBindingOrder, propertyBindingOrder;
 
     std::vector<json::Value> conditionalVariables;
@@ -188,6 +190,11 @@ struct Node {
 // `unclear` gets the paths of controls whose searches are only known while the screen runs. Only a
 // branch that holds all of them can be marked.
 std::size_t MarkHiddenBranches(Node& root, std::vector<std::string>* unclear = nullptr);
+// Marks the branches that are left out whenever they are hidden, and returns how many there are.
+// These hold no animation and nothing that a player changes, and their contents do not size them.
+// What they read before they hid is kept. Values that change meanwhile are read when they show, so an
+// expression that has no result just then falls back to the older value.
+std::size_t MarkHiddenParts(Node& root);
 
 struct BuildReport {
     size_t nodes = 0;

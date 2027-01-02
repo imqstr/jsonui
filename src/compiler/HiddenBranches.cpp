@@ -2,6 +2,7 @@
 #include "jsonui/detail/UiExpr.hpp"
 
 #include <algorithm>
+#include <array>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -114,14 +115,40 @@ struct Branches {
             entries[at].open = true;
     }
 };
+
+// Whether a control comes out the same when it was not there for a while.
+bool StartsAfresh(const Node& node) {
+    constexpr std::array<std::string_view, 6> plain{"panel", "stack_panel", "collection_panel",
+                                                    "grid",  "image",       "label"};
+    if (std::ranges::find(plain, node.type) == plain.end() || !node.factoryControls.empty() ||
+        node.pageBody || node.props.Find("grid_fill_direction") || node.props.Find("anims"))
+        return false;
+    for (const auto& [name, value] : node.props.ObjectOrEmpty())
+        if (name != "text" && value.StringOrEmpty().starts_with('@'))
+            return false;
+    return std::ranges::all_of(node.bindings, [](const json::Value& binding) {
+        const auto* condition = binding.Find("binding_condition");
+        const auto text = condition ? std::string_view(condition->StringOrEmpty()) : std::string_view();
+        return text.empty() || text == "none" || text == "always" || text == "visible" ||
+               text == "always_when_visible" || text == "visibility_changed";
+    });
 }
 
-std::size_t MarkHiddenBranches(Node& root, std::vector<std::string>* unclear) {
-    Branches tree;
+// Whether the contents of a control have no part in its own size.
+bool SizedFromOutside(const Node& node) {
+    const auto* size = node.props.Find("size");
+    if (!size)
+        return node.type != "stack_panel" && node.type != "label";
+    return size->IsArray() && std::ranges::all_of(size->ArrayOrEmpty(), [](const json::Value& axis) {
+        const auto& text = axis.StringOrEmpty();
+        return axis.IsNumber() || (axis.IsString() && !text.contains("%c") && !text.contains("default") &&
+                                   text.find_first_of("$#@") == std::string::npos);
+    });
+}
+
+// Finds what something outside of it depends on, and returns whether a branch can be left out.
+auto Separate(Branches& tree, Node& root) {
     tree.Add(root, kNone);
-    if (unclear)
-        for (const auto index : tree.unknown)
-            unclear->push_back(tree.entries[index].node->path);
     for (const auto& [name, searches] : tree.lookups) {
         const auto found = tree.named.find(name);
         // A name that is nowhere may come from a template.
@@ -149,14 +176,39 @@ std::size_t MarkHiddenBranches(Node& root, std::vector<std::string>* unclear) {
         tree.unknown.empty()
             ? std::pair(kNone, kNone)
             : std::pair(*std::ranges::min_element(tree.unknown), *std::ranges::max_element(tree.unknown));
-    std::size_t marked = 0;
     // Who uses the tree may read its root.
-    for (std::size_t i = 1; i < tree.entries.size(); ++i) {
+    return [&tree, firstUnknown, lastUnknown](std::size_t i) {
         const auto& entry = tree.entries[i];
-        entry.node->deferHidden =
-            !entry.open && entry.end - i > 1 &&
-            (firstUnknown == kNone || (tree.Holds(i, firstUnknown) && tree.Holds(i, lastUnknown)));
-        marked += entry.node->deferHidden;
+        return i > 0 && !entry.open && entry.end - i > 1 &&
+               (firstUnknown == kNone || (tree.Holds(i, firstUnknown) && tree.Holds(i, lastUnknown)));
+    };
+}
+}
+
+std::size_t MarkHiddenBranches(Node& root, std::vector<std::string>* unclear) {
+    Branches tree;
+    const auto separate = Separate(tree, root);
+    if (unclear)
+        for (const auto index : tree.unknown)
+            unclear->push_back(tree.entries[index].node->path);
+    std::size_t marked = 0;
+    for (std::size_t i = 1; i < tree.entries.size(); ++i)
+        marked += tree.entries[i].node->deferHidden = separate(i);
+    return marked;
+}
+
+std::size_t MarkHiddenParts(Node& root) {
+    Branches tree;
+    const auto separate = Separate(tree, root);
+    std::size_t marked = 0;
+    // Everything below a branch comes after it, so the last control that keeps something tells.
+    std::size_t keeps = tree.entries.size();
+    for (std::size_t i = tree.entries.size(); i-- > 1;) {
+        Node& node = *tree.entries[i].node;
+        if (!StartsAfresh(node))
+            keeps = i;
+        node.deferWhileHidden = keeps >= tree.entries[i].end && separate(i) && SizedFromOutside(node);
+        marked += node.deferWhileHidden;
     }
     return marked;
 }

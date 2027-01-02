@@ -1050,6 +1050,8 @@ const frame& screen::layout(extent viewport) {
         p->cache.Reset();
         ++p->anim.bindingRecChanges;
         p->anim.bindingRecs.clear();
+        p->anim.branches.clear();
+        p->anim.heldBindingRecs = 0;
         p->anim.recs.clear();
         p->anim.activeWidgetArtwork.clear();
         p->anim.animating = false;

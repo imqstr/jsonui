@@ -797,8 +797,15 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     // it on the next evaluation, without populating every inactive grid.
     // The control stays in the tree, so it is live: its binding records (which its memo points
     // to) must survive this evaluation like any other control's.
-    bool unseen = false;
-    if (node.deferHidden && services.anim) {
+    bool unseen = node.deferWhileHidden && !(visible && parentVisible);
+    if (node.deferWhileHidden && services.anim) {
+        auto& entry = services.anim->branches[instance.hash];
+        if (entry.key.empty())
+            entry.key = n->instanceKey;
+        entry.outer = branch;
+        entry.leftOut = unseen;
+    }
+    if (!unseen && node.deferHidden && services.anim) {
         auto& shown = services.anim->shownBranches;
         const auto key = instance.hash;
         if (visible && parentVisible)
@@ -813,6 +820,13 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         }
         return finish();
     }
+    struct RestoreBranch {
+        std::size_t& current;
+        std::size_t saved;
+        ~RestoreBranch() { current = saved; }
+    } restoreBranch{branch, branch};
+    if (node.deferWhileHidden && services.anim)
+        branch = instance.hash;
     ResolveCycler(*n);
     if (n->type == "selection_wheel" && !n->bag.Find("#hover_slice"))
         n->bag.Set("#hover_slice", json::Value(-1));
@@ -1346,6 +1360,8 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
                 host->activeWidgetArtwork.clear();
                 host->shownBranches.clear();
                 host->bindingRecs.clear();
+                host->branches.clear();
+                host->heldBindingRecs = 0;
                 ++host->bindingRecChanges;
                 host->events.clear();
                 host->eventSerials.clear();
@@ -1387,15 +1403,25 @@ std::unique_ptr<LNode> Evaluate(const Node& root, const UiData& data, const UiSe
                   (it->second.destroyName.empty() || !host->destroyedSeen.contains(it->second.destroyName)))
                      ? host->recs.erase(it)
                      : std::next(it);
-        if (host->seenBindingRecs == host->bindingRecs.size())
+        if (host->seenBindingRecs + host->heldBindingRecs == host->bindingRecs.size())
             return;
+        std::erase_if(host->branches, [&](const auto& entry) {
+            return !host->liveInstances.contains(detail::hashed_view(entry.second.key, entry.first)) &&
+                   !host->Holds(entry.second.outer);
+        });
+        host->heldBindingRecs = 0;
         std::erase_if(host->bindingRecs, [&](const auto& entry) {
             // Controls of the new tree hold raw pointers to their records (NodeMemo::bindingRecs)
             // and refresh `seen` when their bindings run or when they are adopted, so a record
             // seen in this evaluation may belong to a control that is reused next time: never
             // free it. Freeing one left a dangling pointer that Adopt wrote through.
-            return entry.second.seen != host->epoch &&
-                   (!host->liveInstances.contains(
+            if (entry.second.seen == host->epoch)
+                return false;
+            if (entry.second.branch && host->Holds(entry.second.branch)) {
+                ++host->heldBindingRecs;
+                return false;
+            }
+            return (!host->liveInstances.contains(
                         std::string_view(entry.first).substr(0, entry.second.ownerSize)) ||
                     host->epoch - entry.second.seen > 600);
         });

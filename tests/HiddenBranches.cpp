@@ -20,7 +20,12 @@ namespace json = jsonui::json;
 namespace {
 struct Pages final : UiData {
     int page = 0;
+    std::string word;
     bool Global(const std::string& name, json::Value& out) const override {
+        if (name == "#word") {
+            out = json::Value(word);
+            return true;
+        }
         if (name != "#first" && name != "#second")
             return false;
         out = json::Value((name == "#first") == (page == 0));
@@ -113,5 +118,56 @@ int main() {
     cache.Reset();
     root = show(0);
     CHECK(Find(*root, "second")->kids.empty());
+
+    // Parts that start afresh are left out again when they hide.
+    std::ofstream(folder / "hud.json") << R"UI({
+        "namespace":"hud_parts",
+        "gate":{"type":"panel","size":[20,20],
+            "bindings":[{"binding_name":"#first","binding_name_override":"#visible"}]},
+        "screen":{"type":"panel","size":["100%","100%"],"controls":[
+            {"plain@hud_parts.gate":{"controls":[{"word":{"type":"label","text":"#text","size":[9,9],
+                "bindings":[{"binding_name":"#word","binding_name_override":"#text",
+                    "binding_condition":"visibility_changed"}]}},
+                {"kept":{"type":"label","text":"#text","size":[9,9],"bindings":[{"binding_name":"#word",
+                    "binding_name_override":"#text","binding_condition":"once"}]}}]}},
+            {"gated@hud_parts.gate":{"controls":[{"word2":{"type":"label","text":"#text","size":[9,9],
+                "bindings":[{"binding_name":"#word","binding_name_override":"#text",
+                    "binding_condition":"visibility_changed"}]}}]}},
+            {"moving@hud_parts.gate":{"controls":[{"fade":{"type":"image","size":[1,1],"alpha":"@hud_parts.a"}}]}},
+            {"fitting@hud_parts.gate":{"size":["100%c","100%c"],"controls":[{"inner":{"type":"panel","size":[5,5]}}]}}
+        ]},
+        "a":{"anim_type":"alpha","from":0,"to":1,"duration":1}
+    })UI";
+    UiLibrary parts;
+    parts.SetRoots({folder.string()});
+    CHECK(parts.Scan());
+    auto hud = BuildTree(parts, "hud_parts.screen", {}, report);
+    CHECK(hud);
+    CHECK(MarkHiddenParts(*hud) == 1);
+    CHECK(FindSource(*hud, "gated")->deferWhileHidden);
+    CHECK(!FindSource(*hud, "plain")->deferWhileHidden);   // `kept` reads once
+    CHECK(!FindSource(*hud, "moving")->deferWhileHidden);  // the fade would start over
+    CHECK(!FindSource(*hud, "fitting")->deferWhileHidden); // it would lose its size
+
+    AnimHost hudHost;
+    services.anim = &hudHost;
+    EvaluationCache hudCache;
+    const auto present = [&](int page, const char* word) {
+        data.page = page;
+        data.word = word;
+        return EvaluateTree(*hud, data, services, hudCache, 200, 100);
+    };
+    root = present(0, "one");
+    CHECK(Find(*root, "word2")->text == "one");
+    const auto records = hudHost.bindingRecs.size();
+    for (const char* word : {"two", "three"}) {
+        root = present(1, word);
+        CHECK(!Find(*root, "gated")->visible && Find(*root, "gated")->kids.empty());
+        CHECK(Find(*root, "plain")->kids.size() == 2 && Find(*root, "fitting")->kids.size() == 1);
+        CHECK(hudHost.bindingRecs.size() == records); // what the part held is still there
+    }
+    root = present(0, "three");
+    CHECK(Find(*root, "word2")->text == "three");
+    CHECK(hudHost.bindingRecs.size() == records);
     std::filesystem::remove_all(folder);
 }

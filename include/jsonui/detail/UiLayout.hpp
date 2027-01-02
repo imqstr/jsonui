@@ -123,6 +123,7 @@ struct AnimHost {
         uint64_t seen = 0;
         bool hasValue = false, visible = false, previousVisible = false;
         bool readOnce = false, delivered = false;
+        std::size_t branch = 0; // the innermost of `branches` around its control
     };
 
     // Keys are long (instance path + binding signature). The transparent hash lets incremental
@@ -149,6 +150,22 @@ struct AnimHost {
     // Branches marked by MarkHiddenBranches that showed since the screen opened, by the hash of their
     // key. They are built from then on, so their animations and toggles go on when they hide again.
     std::unordered_set<std::size_t> shownBranches;
+    // Branches marked by MarkHiddenParts, by the hash of their key. A control can hold what it read
+    // before it hid, so the binding records of a branch stay while it is left out.
+    struct Branch {
+        std::string key;
+        std::size_t outer = 0;
+        bool leftOut = false;
+    };
+    std::unordered_map<std::size_t, Branch> branches;
+    std::size_t heldBindingRecs = 0;
+
+    bool Holds(std::size_t branch) const {
+        for (auto it = branches.find(branch); it != branches.end(); it = branches.find(it->second.outer))
+            if (it->second.leftOut && liveInstances.contains(detail::hashed_view(it->second.key, it->first)))
+                return true;
+        return false;
+    }
     std::deque<std::string> liveStorage; // keys of live controls that were not kept in the tree
     std::unordered_map<std::string, double> events;
     std::unordered_map<std::string, uint64_t> eventSerials;

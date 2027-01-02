@@ -90,6 +90,7 @@ class Evaluator {
 
   private:
     void CollectSubtreeIds(LNode& n) const;
+    std::size_t branch = 0; // the innermost of AnimHost::branches around the control being built
     // Fitted grids and page indicators add controls below finished ones.
     bool lateChildren = false;
     const UiData& data;

@@ -713,6 +713,7 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     if (rec->seen != services.anim->epoch) {
                         rec->previousVisible = rec->seen + 1 == services.anim->epoch && rec->visible;
                         rec->seen = services.anim->epoch;
+                        rec->branch = branch;
                         ++services.anim->seenBindingRecs;
                     }
                     rec->visible = visible;

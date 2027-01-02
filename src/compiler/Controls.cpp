@@ -943,6 +943,7 @@ class Builder {
         node->hasBindingPlan = from.hasBindingPlan;
         node->deferDisabledPanel = from.deferDisabledPanel;
         node->deferHidden = from.deferHidden;
+        node->deferWhileHidden = from.deferWhileHidden;
         node->childBindingOrder = from.childBindingOrder;
         node->propertyBindingOrder = from.propertyBindingOrder;
         node->children.reserve(from.children.size());
