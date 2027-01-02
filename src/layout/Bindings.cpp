@@ -29,6 +29,14 @@ std::string Evaluator::ControlName(std::string control) {
     return control.substr(first, last - first + 1);
 }
 
+void Evaluator::CollectSubtreeIds(LNode& n) const {
+    n.subtreeIds.reset();
+    n.subtreeIds.set(detail::fast_string_hash{}(n.id) % n.subtreeIds.size());
+    for (const auto& kid : n.kids)
+        if (kid)
+            n.subtreeIds |= kid->subtreeIds;
+}
+
 const LNode* Evaluator::FindControl(const std::string& name, bool siblingOnly, bool ancestorOnly,
                                     const NameScope** anchor) const {
     if (!activeScope || name.empty())
@@ -44,7 +52,8 @@ const LNode* Evaluator::FindControl(const std::string& name, bool siblingOnly, b
     }
     // No control of this id has been built or adopted in this evaluation: the search below can
     // only fail (it walks built controls only).
-    if (!idFilter[detail::fast_string_hash{}(name) % idFilter.size()])
+    const auto hash = detail::fast_string_hash{}(name);
+    if (!idFilter[hash % idFilter.size()])
         return nullptr;
     const auto* root = activeScope;
     if (siblingOnly) {
@@ -97,6 +106,9 @@ const LNode* Evaluator::FindControl(const std::string& name, bool siblingOnly, b
                 return scope;
         return nullptr;
     };
+    // Generated siblings are found beside the factory that made them, which no filter covers.
+    const bool filtered = siblingFactoryOutputs.empty() && !lateChildren;
+    const auto bit = hash % SubtreeIdFilter{}.size();
     auto& queue = queueScratch;
     queue.clear();
     queue.push_back({root->owner, root, root});
@@ -115,6 +127,8 @@ const LNode* Evaluator::FindControl(const std::string& name, bool siblingOnly, b
             if (!child)
                 return;
             const bool isActive = childScope && childScope->owner == child;
+            if (filtered && !isActive && !child->subtreeIds[bit])
+                return;
             queue.push_back({child, isActive ? childScope : nullptr, isActive ? childScope : nodeAnchor});
             queuedActive |= isActive;
         };
@@ -168,6 +182,84 @@ const LNode* Evaluator::FindControl(const std::string& name, bool siblingOnly, b
     return nullptr;
 }
 
+std::optional<json::Value> Evaluator::ReadView(const LNode& source, const json::Value& expression,
+                                               const Vars* vars) const {
+    const auto& text = expression.StringOrEmpty();
+    json::Value result;
+    bool found;
+    if (!IsExpression(text) && !text.empty() && (text[0] == '#' || text[0] == '$')) {
+        found = Lookup(source, text, vars, result);
+        if (found && result.IsString() && !result.IsLiteralString() && result.StringOrEmpty().size() > 1 &&
+            result.StringOrEmpty()[0] == '#')
+            ++scopeReads; // names a property of the reader
+    } else {
+        ExprEnv env;
+        env.binding = env.variable = [&](const std::string& name, json::Value& out) {
+            return Lookup(source, name, vars, out);
+        };
+        found = EvalExpression(text, env, result);
+    }
+    return found ? std::optional(std::move(result)) : std::nullopt;
+}
+
+bool Evaluator::SameView(const LNode& reader, const LNode& source, const NodeMemo::ViewRead& read) const {
+    if (!read.expression)
+        return false;
+    if (!probe)
+        probe = std::make_unique<LNode>();
+    probe->memo = std::make_unique<NodeMemo>();
+    struct RestoreRecording {
+        LNode*& current;
+        LNode* saved;
+        ~RestoreRecording() { current = saved; }
+    } restore{recording, std::exchange(recording, probe.get())};
+    static const Vars none;
+    const auto before = scopeReads;
+    if (ReadView(source, *read.expression, &none) != read.result || scopeReads != before ||
+        !probe->memo->reusable || probe->memo->escape != 0)
+        return false;
+    // What it asks the host now must be among the reads that already hold for this control.
+    return std::ranges::all_of(probe->memo->reads, [&](const EvalRead& now) {
+        return now.kind == EvalRead::Kind::Global &&
+               std::ranges::any_of(reader.memo->reads, [&](const EvalRead& then) {
+                   return then.kind == now.kind && then.a == now.a && then.found == now.found &&
+                          then.value == now.value;
+               });
+    });
+}
+
+// Whether every view below `n` that read the control of `view` makes the same of `source`.
+bool Evaluator::SameViews(const LNode& n, const NodeMemo::ViewSource& view, const LNode& source) const {
+    bool read = false;
+    for (const auto& own : n.memo->viewReads)
+        if (own.name == view.name) {
+            if (!SameView(n, source, own))
+                return false;
+            read = true;
+        }
+    for (const auto& kid : n.kids)
+        for (const auto& below : kid->memo->viewSources)
+            if (below.stamp == view.stamp && below.name == view.name) {
+                if (!SameViews(*kid, view, source))
+                    return false;
+                read = true;
+                break;
+            }
+    return read;
+}
+
+void Evaluator::MoveViews(LNode& n, const NodeMemo::ViewSource& view, std::uint64_t stamp) {
+    bool here = false;
+    for (auto& source : n.memo->viewSources)
+        if (source.stamp == view.stamp && source.name == view.name) {
+            source.stamp = stamp;
+            here = true;
+        }
+    if (here)
+        for (auto& kid : n.kids)
+            MoveViews(*kid, view, stamp);
+}
+
 const LNode* Evaluator::FindViewSource(const LNode& node, const json::Value& binding,
                                        const Vars* vars) const {
     const auto* source = binding.Find("source_control_name");
@@ -186,8 +278,7 @@ const LNode* Evaluator::FindViewSource(const LNode& node, const json::Value& bin
     // no control of that name being built before this one where there was none.
     if (found != &node && memoize && recording && recording->memo) {
         auto& memo = *recording->memo;
-        if (std::ranges::find(memo.viewNames, name) == memo.viewNames.end())
-            memo.viewNames.push_back(name);
+        bool covered = false;
         const bool ancestor = !sibling && flag("resolve_ancestor_scope");
         if (!sibling && !ancestor)
             memo.treeLookup = true;
@@ -206,12 +297,16 @@ const LNode* Evaluator::FindViewSource(const LNode& node, const json::Value& bin
             if (!scope || up >= NodeMemo::kEscapeRoot)
                 TreeView();
             else if (!sibling && !ancestor) {
-                NodeMemo::ViewSource view{name, found->stamp, static_cast<std::uint8_t>(up)};
-                if (up > 0 && std::ranges::find(memo.viewSources, view) == memo.viewSources.end())
+                NodeMemo::ViewSource view{name, found->stamp, static_cast<std::uint8_t>(up), found->src,
+                                          detail::fast_string_hash{}(found->instanceKey)};
+                covered = up > 0;
+                if (covered && std::ranges::find(memo.viewSources, view) == memo.viewSources.end())
                     memo.viewSources.push_back(std::move(view));
             } else
                 memo.escape = std::max(memo.escape, static_cast<std::uint8_t>(sibling ? std::max<std::size_t>(up, 1) : up));
         }
+        if (!covered && std::ranges::find(memo.viewNames, name) == memo.viewNames.end())
+            memo.viewNames.push_back(name);
     }
     return found;
 }
@@ -350,6 +445,7 @@ bool Evaluator::Lookup(const LNode& n, const std::string& name, const Vars* vars
 }
 
 const json::Value* Evaluator::FindVar(const Vars* vars, const std::string& name) const {
+    ++scopeReads;
     const json::Value* found = nullptr;
     for (; vars && !found;) {
         if (const auto it = vars->find(name); it != vars->end())
@@ -737,13 +833,15 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                 };
                 json::Value result;
                 const auto& text = expr->StringOrEmpty();
-                bool found;
+                bool found, compares = true;
+                const auto scopeBefore = scopeReads;
                 if (!IsExpression(text) && !text.empty() && (text[0] == '#' || text[0] == '$')) {
                     found = read(text, result);
                     if (found && result.IsString() && !result.IsLiteralString() &&
                         result.StringOrEmpty().size() > 1 && result.StringOrEmpty()[0] == '#' &&
                         result.StringOrEmpty() != target->StringOrEmpty()) {
                         markRead(n, result.StringOrEmpty());
+                        compares = false;
                         if (const json::Value* named = n.bag.Find(result.StringOrEmpty()))
                             result = *named;
                     }
@@ -752,6 +850,17 @@ void Evaluator::ApplyBindings(LNode& n, const std::vector<Collection>& collectio
                     env.binding = read;
                     env.variable = read;
                     found = EvalExpression(text, env, result);
+                }
+                if (source != &n && n.memo) {
+                    compares = compares && scopeReads == scopeBefore;
+                    NodeMemo::ViewRead view{source->id, compares ? expr : nullptr,
+                                            found ? std::optional(result) : std::nullopt};
+                    const auto same = [&](const NodeMemo::ViewRead& other) {
+                        return other.expression == view.expression && other.name == view.name &&
+                               (!view.expression || other.result == view.result);
+                    };
+                    if (std::ranges::none_of(n.memo->viewReads, same))
+                        n.memo->viewReads.push_back(std::move(view));
                 }
                 if (pass != 2 || readsRefreshed) {
                     if (found)

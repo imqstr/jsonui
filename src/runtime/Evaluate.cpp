@@ -248,6 +248,7 @@ void Evaluator::ResolvePageIndicators(LNode& n) {
         ~RestoreRecording() { current = saved; }
     } restore{recording, std::exchange(recording, &n)};
     if (auto pending = pageIndicators.extract(&n); !pending.empty()) {
+        lateChildren = true;
         const auto target = n.Str("cycler_manager_size_control_target");
         const auto findCycler = [&](const auto& self, const LNode& candidate,
                                     const LNode* skip) -> const LNode* {
@@ -364,6 +365,7 @@ void Evaluator::ArrangeFactoryChildren(LNode& owner, std::size_t generated, int 
 void Evaluator::FitGridChildren(LNode& grid, FittedGrid& fit, float width, float height) {
     if (fit.limit == 0)
         return;
+    lateChildren = true;
     // Instantiate generated children inside the same ancestor scopes as authored children.
     std::vector<NameScope> ancestors;
     ancestors.reserve(fit.ancestors.size());
@@ -493,11 +495,14 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
             into.reusable = into.reusable && n->memo->reusable;
             into.escape = std::max(into.escape, ParentEscape(n->memo->escape));
             MergeViewSources(into, *n->memo, 1);
+            for (auto& read : n->memo->viewReads)
+                into.viewReads.push_back({std::move(read.name), nullptr, {}});
         }
         return nullptr;
     };
     const auto finish = [&]() -> std::unique_ptr<LNode> {
         ++built;
+        CollectSubtreeIds(*n);
         if (n->memo) {
             freshNames.insert(n->id);
             if (node.name != n->id)

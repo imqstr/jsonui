@@ -89,6 +89,9 @@ class Evaluator {
     }
 
   private:
+    void CollectSubtreeIds(LNode& n) const;
+    // Fitted grids and page indicators add controls below finished ones.
+    bool lateChildren = false;
     const UiData& data;
     const UiServices& services;
     mutable std::unordered_map<std::string, std::optional<json::Value>> globals;
@@ -130,9 +133,17 @@ class Evaluator {
     NameScope* activeScope = nullptr;
 
     // The control whose instantiation is running; host reads are logged into its memo.
-    LNode* recording = nullptr;
+    mutable LNode* recording = nullptr;
     bool memoize = false;
     void Record(EvalRead read) const;
+    // Reads of variables, and of properties of the reader itself through a name in the source.
+    mutable std::uint64_t scopeReads = 0;
+    mutable std::unique_ptr<LNode> probe; // collects what an expression read again asks the host
+    std::optional<json::Value> ReadView(const LNode& source, const json::Value& expression,
+                                        const Vars* vars) const;
+    bool SameView(const LNode& reader, const LNode& source, const NodeMemo::ViewRead& read) const;
+    bool SameViews(const LNode& n, const NodeMemo::ViewSource& view, const LNode& source) const;
+    static void MoveViews(LNode& n, const NodeMemo::ViewSource& view, std::uint64_t stamp);
     // The control being built depends on something reads cannot capture (animation, other controls).
     void Volatile(const char* reason = "unspecified") const;
     void SiblingView() const;

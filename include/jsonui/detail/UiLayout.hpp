@@ -338,6 +338,7 @@ struct EvalRead {
 struct LNode;
 
 using ControlIdFilter = std::bitset<8192>;
+using SubtreeIdFilter = std::bitset<256>;
 
 // An adopted subtree owns the controls and reads referenced here. Rebuilding
 // its root invalidates this index before any children can move elsewhere.
@@ -370,11 +371,23 @@ struct NodeMemo {
         std::string name;
         std::uint64_t stamp;
         std::uint8_t up;
+        // A control rebuilt from the same source and path takes the same place in the search.
+        const Node* node;
+        std::uint64_t key;
         bool operator==(const ViewSource&) const = default;
     };
     std::vector<ViewSource> viewSources;
-    // Names other controls were looked up by in the subtree (view bindings): a subtree is not
-    // reused when a control of such a name was newly built before it in the same evaluation.
+    // What the view bindings of this control made of other controls. When such a control is rebuilt
+    // and they still make the same of it, this control holds.
+    struct ViewRead {
+        std::string name;
+        const json::Value* expression; // null when reading it again cannot be compared
+        std::optional<json::Value> result;
+    };
+    std::vector<ViewRead> viewReads;
+    // Names other controls were looked up by in the subtree (view bindings) that no view source
+    // covers: a subtree is not reused when a control of such a name was newly built before it in the
+    // same evaluation.
     std::vector<std::string> viewNames;
     // The subtree searched the whole tree for a control (view binding without sibling scope):
     // besides `viewNames`, its result can change only when host factories or collections
@@ -508,6 +521,8 @@ struct LNode {
     int rawChatIndex = -1;
     std::string text;
     std::vector<std::unique_ptr<LNode>> kids;
+    // The ids of a finished control and everything below it. A control still being built may hold any.
+    SubtreeIdFilter subtreeIds = SubtreeIdFilter{}.set();
 
     bool measured = false;
     std::array<float, 8> measureInputs{};

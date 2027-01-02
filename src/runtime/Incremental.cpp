@@ -417,9 +417,14 @@ void Evaluator::MergeVarReads(NodeMemo& into, const NodeMemo& from) {
 
 void Evaluator::MergeViewSources(NodeMemo& into, const NodeMemo& from, std::uint8_t levels) {
     for (const auto& source : from.viewSources) {
-        if (source.up <= levels)
-            continue; // the source is inside `into`'s subtree
-        NodeMemo::ViewSource view{source.name, source.stamp, static_cast<std::uint8_t>(source.up - levels)};
+        if (source.up <= levels) {
+            // The source is inside `into`'s subtree: only a new control can take its place.
+            if (std::ranges::find(into.viewNames, source.name) == into.viewNames.end())
+                into.viewNames.push_back(source.name);
+            continue;
+        }
+        auto view = source;
+        view.up = static_cast<std::uint8_t>(source.up - levels);
         if (std::ranges::find(into.viewSources, view) == into.viewSources.end())
             into.viewSources.push_back(std::move(view));
     }
@@ -672,10 +677,15 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
         if (freshNames.contains(std::string_view(name)))
             return why = "fresh view name", rebuild();
     // The views that read further away hold while their search ends at the control they read.
+    std::vector<std::pair<NodeMemo::ViewSource, std::uint64_t>> moved;
     for (const auto& source : memo.viewSources) {
         const auto* now = FindControl(source.name, false);
-        if (!now || now->stamp != source.stamp)
+        if (now && now->stamp == source.stamp)
+            continue;
+        if (!now || now->src != source.node ||
+            detail::fast_string_hash{}(now->instanceKey) != source.key || !SameViews(*candidate, source, *now))
             return why = "view source", rebuild();
+        moved.emplace_back(source, now->stamp);
     }
     // Radio toggles inside keep their indices only if every group counter starts where it did.
     for (const auto& [group, start] : memo.radioIn) {
@@ -687,6 +697,8 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
     if (slot.get() != candidate)
         return nullptr;
     auto reusedNode = std::move(slot);
+    for (const auto& [source, stamp] : moved)
+        MoveViews(*reusedNode, source, stamp);
     // A parent fading in, or moved to another layer, changes only these inherited values.
     if (memo.inheritedAlpha != inheritedAlpha || memo.parentLayer != parentLayer)
         Inherit(*reusedNode, inheritedAlpha, parentLayer);
