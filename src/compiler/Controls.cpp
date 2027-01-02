@@ -716,7 +716,7 @@ class Builder {
                     expr->StringOrEmpty() == "((not (#hover_text = '')) and (#inventory_stack_count = '')")
                     *expr = json::Value(expr->StringOrEmpty() + ")");
             }
-            node->bindingSignatures.push_back(node->bindings.back().Dump());
+            node->bindingSignatures.push_back(detail::fingerprint(node->bindings.back().Dump()));
         }
 
         // The two price variants occupy the same slot. Their visibility reads only

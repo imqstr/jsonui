@@ -165,7 +165,7 @@ struct Node {
     std::string path;
     json::Value props = json::Value::MakeObject();
     std::vector<json::Value> bindings;
-    std::vector<std::string> bindingSignatures;
+    std::vector<std::string> bindingSignatures; // tells changed bindings apart, one for each of them
     bool hasBindingPlan = false;
     // Set by a form host only on independent, title-selected panels.
     bool deferDisabledPanel = false;

@@ -1,9 +1,22 @@
+#include <jsonui/detail/FastHash.hpp>
 #include <jsonui/detail/UiExpr.hpp>
 #include <chrono>
 #include <iostream>
+#include <string>
+#include <type_traits>
 using namespace jsonui::engine;
 using jsonui::json::Value;
 int main() {
+    // libstdc++ stores the hashes of a table only if computing one may throw.
+    using jsonui::detail::fast_string_hash;
+    using jsonui::detail::hashed_view_hash;
+    static_assert(!std::is_nothrow_invocable_v<const fast_string_hash&, const std::string&>);
+    static_assert(!std::is_nothrow_invocable_v<const hashed_view_hash&, const std::string&>);
+    using jsonui::detail::fingerprint;
+    if (fingerprint("a binding") != fingerprint(std::string("a binding")) ||
+        fingerprint("a binding") == fingerprint("another binding") || fingerprint("").size() != 16)
+        return 7;
+
     ExprEnv env;
     env.binding=[](const std::string& n,Value& v){if(n!="#a") return false; v=Value(3);return true;};
     Value v;

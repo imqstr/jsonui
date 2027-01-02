@@ -1,3 +1,4 @@
+#include "jsonui/detail/FastHash.hpp"
 #include "jsonui/detail/UiExpr.hpp"
 
 #include <algorithm>
@@ -630,11 +631,8 @@ struct Interpreter {
 };
 
 std::shared_ptr<const Program> cached(std::string_view text) {
-    struct Hash {
-        using is_transparent = void;
-        size_t operator()(std::string_view key) const noexcept { return std::hash<std::string_view>{}(key); }
-    };
-    thread_local std::unordered_map<std::string, std::shared_ptr<const Program>, Hash, std::equal_to<>> cache;
+    thread_local std::unordered_map<std::string, std::shared_ptr<const Program>, detail::fast_string_hash,
+                                    std::equal_to<>> cache;
     if (text.size() > 1024)
         return Compiler(text).compile();
     if (auto it = cache.find(text); it != cache.end())

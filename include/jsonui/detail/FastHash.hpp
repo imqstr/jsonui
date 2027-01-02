@@ -11,10 +11,12 @@ namespace jsonui::detail {
 
 // Hashes eight bytes per step. Control paths and instance keys are long and hashed for every
 // control on every layout; std::hash walks them a byte at a time.
+// Not noexcept on purpose: libstdc++ takes a hash that cannot throw for a cheap one, keeps none of the
+// results in its tables, and hashes the neighbours of a key again for every insert, search and resize.
 struct fast_string_hash {
     using is_transparent = void;
 
-    std::size_t operator()(std::string_view text) const noexcept {
+    std::size_t operator()(std::string_view text) const {
         std::uint64_t h = 0x9e3779b97f4a7c15ull ^ text.size();
         const char* p = text.data();
         std::size_t n = text.size();
@@ -31,14 +33,22 @@ struct fast_string_hash {
         return static_cast<std::size_t>(h);
     }
 
-    std::size_t operator()(const std::string& text) const noexcept {
+    std::size_t operator()(const std::string& text) const {
         return (*this)(std::string_view(text));
     }
 
-    std::size_t operator()(const char* text) const noexcept {
+    std::size_t operator()(const char* text) const {
         return (*this)(std::string_view(text));
     }
 };
+
+// Stands in for a long text inside a key: sixteen characters, the same ones for the same text.
+inline std::string fingerprint(std::string_view text) {
+    std::string digits(16, '0');
+    for (std::uint64_t hash = fast_string_hash{}(text), at = 16; at-- > 0; hash >>= 4)
+        digits[at] = "0123456789abcdef"[hash & 15];
+    return digits;
+}
 
 // A string view with its hash computed once. Sets of these take a control's key on every layout
 // without hashing its (long) text again; lookups by plain text still work.
@@ -60,7 +70,7 @@ struct hashed_view_hash {
         return key.hash;
     }
 
-    std::size_t operator()(std::string_view text) const noexcept {
+    std::size_t operator()(std::string_view text) const {
         return fast_string_hash{}(text);
     }
 };
