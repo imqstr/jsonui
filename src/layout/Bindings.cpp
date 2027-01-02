@@ -31,7 +31,7 @@ std::string Evaluator::ControlName(std::string control) {
 
 void Evaluator::CollectSubtreeIds(LNode& n) const {
     n.subtreeIds.reset();
-    n.subtreeIds.set(detail::fast_string_hash{}(n.id) % n.subtreeIds.size());
+    n.subtreeIds.set(n.idHash % n.subtreeIds.size());
     for (const auto& kid : n.kids)
         if (kid)
             n.subtreeIds |= kid->subtreeIds;
@@ -298,7 +298,7 @@ const LNode* Evaluator::FindViewSource(const LNode& node, const json::Value& bin
                 TreeView();
             else if (!sibling && !ancestor) {
                 NodeMemo::ViewSource view{name, found->stamp, static_cast<std::uint8_t>(up), found->src,
-                                          detail::fast_string_hash{}(found->instanceKey)};
+                                          found->memo->keyHash};
                 covered = up > 0;
                 if (covered && std::ranges::find(memo.viewSources, view) == memo.viewSources.end())
                     memo.viewSources.push_back(std::move(view));

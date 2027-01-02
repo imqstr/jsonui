@@ -83,9 +83,9 @@ class Evaluator {
 
     // A collision only triggers an extra tree search. FindControl compares the full id.
     ControlIdFilter idFilter;
-    void NoteId(std::string_view id) {
-        if (!id.empty())
-            idFilter[detail::fast_string_hash{}(id) % idFilter.size()] = true;
+    void NoteId(const LNode& n) {
+        if (!n.id.empty())
+            idFilter[n.idHash % idFilter.size()] = true;
     }
 
   private:
@@ -94,8 +94,8 @@ class Evaluator {
     bool lateChildren = false;
     const UiData& data;
     const UiServices& services;
-    mutable std::unordered_map<std::string, std::optional<json::Value>> globals;
-    mutable std::unordered_map<std::string, int> collectionSizes;
+    mutable std::unordered_map<std::string, std::optional<json::Value>, detail::fast_string_hash> globals;
+    mutable std::unordered_map<std::string, int, detail::fast_string_hash> collectionSizes;
     bool Global(const std::string& name, json::Value& out) const;
     int CollectionSize(const std::string& name) const;
     bool ReadGlobal(const std::string& name, json::Value& out) const;
@@ -176,10 +176,10 @@ class Evaluator {
                 more.push_back(entry);
         }
     };
-    std::unordered_map<std::string_view, Candidates, detail::fast_string_hash> previous;
+    std::unordered_map<detail::hashed_view, Candidates, detail::hashed_view_hash, detail::hashed_view_equal> previous;
     std::unique_ptr<LNode>* previousRoot = nullptr;
     std::unique_ptr<LNode> spare; // a control that was given up for a kept one, ready for the next
-    std::unique_ptr<LNode> TryReuse(const std::string& key, const Node& node, const Vars* factoryVars,
+    std::unique_ptr<LNode> TryReuse(const detail::hashed_view& key, const Node& node, const Vars* factoryVars,
                                     int parentLayer, float inheritedAlpha, bool parentEnabled,
                                     bool parentVisible, const char* runtimeName, bool artwork, double age,
                                     const std::shared_ptr<const Vars>& inheritedCreation,

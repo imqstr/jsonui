@@ -139,7 +139,7 @@ std::unique_ptr<SubtreeIndex> IndexSubtree(LNode& root, bool animated) {
         if (visible)
             index->placed.push_back(&node);
         if (!node.id.empty())
-            index->ids[detail::fast_string_hash{}(node.id) % index->ids.size()] = true;
+            index->ids[node.idHash % index->ids.size()] = true;
         for (auto& kid : node.kids) {
             // Keep at most one index along any path through the tree.
             kid->memo->subtree.reset();
@@ -460,7 +460,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
         if (!reopened && mayKeepLayout && CanIndex(services) &&
             SameReads((*retained)->reads)) {
             root->memo->adopted = false;
-            previous[root->instanceKey].add(PreviousNode{root.get(), nullptr, 0});
+            previous[detail::hashed_view(root->instanceKey, root->memo->keyHash)].add(PreviousNode{root.get(), nullptr, 0});
             return;
         }
         retained->reset();
@@ -555,13 +555,9 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     // Top-down: a control that depends on the tree above it (other than through NodeMemo::viewSources,
     // which TryReuse checks) is valid only while the ancestor it reaches is
     // unchanged; an ancestor is stale when anything under it is, so a stale parent decides.
-    // When factories or collections changed, whole-tree lookups depend on the whole tree.
-    const auto escape = [&](const NodeMemo& memo) {
-        return memo.escape != 0 || (structuralChange && memo.treeLookup);
-    };
     const auto escapes = [&](const auto& self, LNode& n, bool parentStale) -> void {
         auto& memo = *n.memo;
-        if (parentStale && escape(memo)) {
+        if (parentStale && memo.escape != 0) {
             memo.subtree.reset();
             static const bool debugEscape = std::getenv("JSONUI_DEBUG_ESCAPE") != nullptr;
             if (debugEscape && !memo.stale)
@@ -569,7 +565,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
                              n.instanceKey.c_str());
             memo.stale = true;
         }
-        if (!escape(memo) && !memo.stale)
+        if (memo.escape == 0 && !memo.stale)
             return; // nothing below reads above this control
         for (auto& kid : n.kids)
             if (kid && kid->memo)
@@ -582,7 +578,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
         if (!n.memo->stale) {
             // Indexed descendants retain the last adoption flag until exposed as candidates.
             n.memo->adopted = false;
-            previous[n.instanceKey].add(PreviousNode{&n, parent, at});
+            previous[detail::hashed_view(n.instanceKey, n.memo->keyHash)].add(PreviousNode{&n, parent, at});
             return;
         }
         for (std::size_t i = 0; i < n.kids.size(); ++i)
@@ -592,7 +588,7 @@ void Evaluator::PrepareReuse(std::unique_ptr<LNode>& root) {
     index(index, *root, nullptr, 0);
 }
 
-std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& node, const Vars* factoryVars,
+std::unique_ptr<LNode> Evaluator::TryReuse(const detail::hashed_view& key, const Node& node, const Vars* factoryVars,
                                            int parentLayer, float inheritedAlpha, bool parentEnabled,
                                            bool parentVisible, const char* runtimeName, bool artwork,
                                            double age, const std::shared_ptr<const Vars>& inheritedCreation,
@@ -623,13 +619,12 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
         }
         candidate->memo->subtree.reset();
         if (debugReuse)
-            std::fprintf(stderr, "reject %s stale=%d %s\n", why, candidate->memo->stale, key.c_str());
+            std::fprintf(stderr, "reject %s stale=%d %s\n", why, candidate->memo->stale, candidate->instanceKey.c_str());
         for (std::size_t i = 0; i < candidate->kids.size(); ++i)
             if (auto* kid = candidate->kids[i].get(); kid && kid->memo && !kid->memo->stale &&
-                                                      kid->memo->escape == 0 &&
-                                                      !(structuralChange && kid->memo->treeLookup)) {
+                                                      kid->memo->escape == 0) {
                 kid->memo->adopted = false;
-                previous[kid->instanceKey].add(PreviousNode{kid, candidate, i});
+                previous[detail::hashed_view(kid->instanceKey, kid->memo->keyHash)].add(PreviousNode{kid, candidate, i});
             }
         return nullptr;
     };
@@ -676,6 +671,16 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
     for (const auto& name : memo.viewNames)
         if (freshNames.contains(std::string_view(name)))
             return why = "fresh view name", rebuild();
+    // Factories and collections can also move a kept control in front of the one a view found, or of
+    // where it found none.
+    if (structuralChange && memo.treeLookup) {
+        const auto inside = [&](const NodeMemo::ViewSource& source) {
+            return candidate->subtreeIds[detail::fast_string_hash{}(source.name) % candidate->subtreeIds.size()];
+        };
+        if (std::ranges::any_of(memo.viewSources, inside) ||
+            std::ranges::any_of(memo.viewNames, [&](const std::string& name) { return FindControl(name, false); }))
+            return why = "moved controls", rebuild();
+    }
     // The views that read further away hold while their search ends at the control they read.
     std::vector<std::pair<NodeMemo::ViewSource, std::uint64_t>> moved;
     for (const auto& source : memo.viewSources) {
@@ -683,7 +688,7 @@ std::unique_ptr<LNode> Evaluator::TryReuse(const std::string& key, const Node& n
         if (now && now->stamp == source.stamp)
             continue;
         if (!now || now->src != source.node ||
-            detail::fast_string_hash{}(now->instanceKey) != source.key || !SameViews(*candidate, source, *now))
+            now->memo->keyHash != source.key || !SameViews(*candidate, source, *now))
             return why = "view source", rebuild();
         moved.emplace_back(source, now->stamp);
     }
@@ -800,7 +805,7 @@ void Evaluator::Adopt(LNode& root, bool child) {
         VisitChildren(n, host != nullptr, [&](LNode& child) {
             self(self, child);
         });
-        NoteId(n.id);
+        NoteId(n);
     };
     visit(visit, root);
     if (child && !keptLayout && !hasTooltip && CanIndex(services) && !InScrollView())

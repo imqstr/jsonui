@@ -465,6 +465,7 @@ struct LNode {
     bool IsImage() const { return type == "image" || type == "image_cycler"; }
     bool IsLabel() const { return type == "label" || type == "label_cycler"; }
     std::string id;
+    std::size_t idHash = 0; // fast_string_hash of the id
     bool visible = true, enabled = true;
     bool paint = true;
 

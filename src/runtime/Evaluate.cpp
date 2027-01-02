@@ -436,7 +436,8 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     n->type = node.type;
     NoteType(n->type);
     n->id = runtimeName ? runtimeName : node.name;
-    NoteId(n->id);
+    n->idHash = detail::fast_string_hash{}(n->id);
+    NoteId(*n);
     n->widgetArtwork = artwork && (!services.hostWidgetPresentation ||
         (services.hostWidgetAnimationState && parentRecord &&
          (parentRecord->type == "button" || parentRecord->type == "toggle")));
@@ -610,10 +611,12 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         if (memoize)
             Record({.kind = EvalRead::Kind::Artwork, .found = presented, .a = n->instanceKey});
     }
+    const detail::hashed_view instance(n->instanceKey);
     if (memoize) {
+        n->memo->keyHash = instance.hash;
         n->memo->age = n->initialAnimationAge;
         if (auto reused =
-                TryReuse(n->instanceKey, node, factoryVars, parentLayer, inheritedAlpha, parentEnabled,
+                TryReuse(instance, node, factoryVars, parentLayer, inheritedAlpha, parentEnabled,
                          parentVisible, runtimeName, artwork,
                          n->animationAgeKeyed ? -1.0 : n->initialAnimationAge, inheritedCreation,
                          creationProperties)) {
@@ -797,7 +800,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     bool unseen = false;
     if (node.deferHidden && services.anim) {
         auto& shown = services.anim->shownBranches;
-        const auto key = detail::fast_string_hash{}(n->instanceKey);
+        const auto key = instance.hash;
         if (visible && parentVisible)
             shown.insert(key);
         else
@@ -806,10 +809,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     if (((((node.deferDisabledPanel && !n->enabled) || services.deferHiddenSubtrees) && !visible) || unseen) &&
         !deferredView && !artwork) {
         if (services.anim) {
-            const detail::hashed_view key(n->instanceKey);
-            if (n->memo)
-                n->memo->keyHash = key.hash;
-            services.anim->liveInstances.insert(key);
+            services.anim->liveInstances.insert(instance);
         }
         return finish();
     }
@@ -817,10 +817,7 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
     if (n->type == "selection_wheel" && !n->bag.Find("#hover_slice"))
         n->bag.Set("#hover_slice", json::Value(-1));
     if (services.anim) {
-        const detail::hashed_view key(n->instanceKey);
-        if (n->memo)
-            n->memo->keyHash = key.hash;
-        services.anim->liveInstances.insert(key);
+        services.anim->liveInstances.insert(instance);
         const bool destroyed =
             !services.anim->destroyed.empty() && services.anim->destroyed.contains(n->instanceKey);
         // Only dropped controls need an owned destroyed read. Retained nodes
@@ -830,9 +827,9 @@ std::unique_ptr<LNode> Evaluator::Instantiate(const Node& node,
         if (destroyed) {
             services.anim->destroyedSeen.insert(n->instanceKey);
             // Still live, but the node goes away: keep its key somewhere that outlives it.
-            services.anim->liveInstances.erase(key);
+            services.anim->liveInstances.erase(instance);
             services.anim->liveInstances.insert(
-                detail::hashed_view(services.anim->liveStorage.emplace_back(n->instanceKey), key.hash));
+                detail::hashed_view(services.anim->liveStorage.emplace_back(n->instanceKey), instance.hash));
             return drop();
         }
     }
