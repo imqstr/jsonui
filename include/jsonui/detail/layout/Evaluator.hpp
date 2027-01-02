@@ -176,7 +176,8 @@ class Evaluator {
                 more.push_back(entry);
         }
     };
-    std::unordered_map<detail::hashed_view, Candidates, detail::hashed_view_hash, detail::hashed_view_equal> previous;
+    std::unordered_map<detail::hashed_view, Candidates, detail::hashed_view_hash, detail::hashed_view_equal>
+        previous;
     std::unique_ptr<LNode>* previousRoot = nullptr;
     std::unique_ptr<LNode> spare; // a control that was given up for a kept one, ready for the next
     std::unique_ptr<LNode> TryReuse(const detail::hashed_view& key, const Node& node, const Vars* factoryVars,
